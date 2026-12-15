@@ -431,7 +431,7 @@ describe.skipIf(process.platform === 'win32')(
         current: { protocolVersion: 70, socketPath: sock70, tokenPath: tok70 }
       })
 
-      expect(migrated).toBe(true)
+      expect(migrated).toBe('retired')
       const clientC = new DaemonClient({
         socketPath: sock70,
         tokenPath: tok70,
@@ -552,7 +552,7 @@ describe.skipIf(process.platform === 'win32')(
               },
               current: { protocolVersion: 70, socketPath: sock70, tokenPath: tok70 }
             })
-            expect(migrated).toBe(false)
+            expect(migrated).toBe('skipped')
             expect(reqSpy.mock.calls.some(([type]) => type === 'canImportHandover')).toBe(true)
             expect(reqSpy.mock.calls.some(([type]) => type === 'exportHandoverState')).toBe(false)
             expect(trackSpy).not.toHaveBeenCalled()
@@ -606,7 +606,7 @@ describe.skipIf(process.platform === 'win32')(
               },
               current: { protocolVersion: 70, socketPath: sock70, tokenPath: tok70 }
             })
-            expect(migrated).toBe(false)
+            expect(migrated).toBe('skipped')
             expect(
               legacyTargetSpy.mock.calls.some(([type]) => type === 'importHandoverState')
             ).toBe(true)

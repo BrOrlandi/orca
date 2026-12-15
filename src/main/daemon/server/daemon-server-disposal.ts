@@ -50,6 +50,7 @@ export function buildDaemonHandoverContext(
     relays: ProviderRelayHost
     lifecycle: DaemonServerLifecycle
     log: DaemonFileLog
+    streamDataBatcher: DaemonStreamDataBatcher
     endpoint: DaemonEndpointLifecycle
     launchEndpoint: { socketPath: string; tokenPath: string }
   },
@@ -57,12 +58,27 @@ export function buildDaemonHandoverContext(
 ) {
   return {
     hostHandover: () => deps.host.getHandoverAccess(),
+    stopHostTerminals: automaticWork.gate.stopHostTerminals,
     connections: () => deps.connections,
     admission: () => deps.admission,
     relays: () => deps.relays,
     lifecycle: () => deps.lifecycle,
     log: () => deps.log,
     tokenPath: () => deps.endpoint.tokenPath,
+    notifyRetainedForChats: () => {
+      const event = {
+        type: 'event' as const,
+        event: 'retainedForChats' as const,
+        sessionId: '' as const,
+        payload: {}
+      }
+      for (const client of deps.connections.values()) {
+        if (client.streamSocket && !client.streamSocket.destroyed) {
+          deps.streamDataBatcher.enqueueControlEvent(client.clientId, '', event)
+          deps.streamDataBatcher.flush(client.clientId)
+        }
+      }
+    },
     rebindEndpoint: async (p: { socketPath: string; tokenPath: string; pidPath?: string }) => {
       const { socketPath: previousSocketPath, tokenPath: previousTokenPath } = deps.launchEndpoint
       if (p.socketPath !== previousSocketPath || p.tokenPath !== previousTokenPath) {

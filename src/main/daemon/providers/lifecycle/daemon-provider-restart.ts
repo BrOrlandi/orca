@@ -27,8 +27,10 @@ import {
   getDaemonProvider,
   getDaemonSpawner,
   getProviderRelayHostClient,
+  getRetainedRelayClients,
   replaceDaemonProvider
 } from './daemon-provider-state'
+import { adoptRetainedRelay } from '../routing/daemon-legacy-adapters'
 import { DaemonPtyAdapter } from '../adapter/daemon-pty-adapter'
 import type { DaemonRespawnReason } from '../adapter/daemon-pty-adapter-options'
 import { DaemonPtyRouter } from '../routing/daemon-pty-router'
@@ -103,7 +105,7 @@ async function runRestartDaemon(
   const currentOnly = getCurrentDaemonAdapter(currentAdapter)
   // Retired generations cannot answer inventories; drop their routes.
   const legacyAdapters = getLegacyDaemonAdapters(currentAdapter).filter(
-    (legacy) => !legacy.hasRetiredForIdle()
+    (legacy) => !legacy.hasRetiredForIdle() && !legacy.isRetainedForChats?.()
   )
 
   // Fan out exits before teardown: daemon shutdown does not deliver session exits to the renderer.
@@ -205,7 +207,9 @@ async function runRestartDaemon(
       legacyAdapters.length > 0 || isHoldingForNewerProtocolDaemon()
         ? new DaemonPtyRouter({
             current: newCurrent,
-            legacy: legacyAdapters
+            legacy: legacyAdapters,
+            onLegacyRetainedForChats: (adapter) =>
+              adoptRetainedRelay(runtimeDir, getRetainedRelayClients(), adapter)
           })
         : newCurrent
     if (newProvider instanceof DaemonPtyRouter) {

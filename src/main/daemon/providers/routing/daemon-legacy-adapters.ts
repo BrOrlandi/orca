@@ -6,6 +6,7 @@ import {
   probeDaemonSocket as probeSocket
 } from '../../launch/daemon-launch-paths'
 import { legacyDaemonMayStillRun } from '../../launch/daemon-legacy-process-liveness'
+import { DaemonClient } from '../../transport/client/daemon-client'
 import { DaemonPtyAdapter } from '../adapter/daemon-pty-adapter'
 import {
   getDaemonPidPath,
@@ -134,17 +135,37 @@ export async function discoverLegacyDaemonEndpoints(
 export async function createLegacyDaemonAdapters(
   runtimeDir: string,
   historyPath = getHistoryDir(),
-  currentEndpoint?: { socketPath: string; tokenPath: string; protocolVersion: number }
+  currentEndpoint?: { socketPath: string; tokenPath: string; protocolVersion: number },
+  retained = new Set<DaemonClient>()
 ): Promise<DaemonPtyAdapter[]> {
   const endpoints = await discoverLegacyDaemonEndpoints(runtimeDir)
   const remaining: DiscoveredLegacyDaemonEndpoint[] = []
   for (const endpoint of endpoints) {
-    if (
-      currentEndpoint &&
-      endpoint.protocolVersion >= RUST_PTY_HANDOVER_PROTOCOL_VERSION &&
-      (await tryCrossProtocolDaemonHandover({ legacy: endpoint, current: currentEndpoint }))
-    ) {
-      continue
+    if (currentEndpoint && endpoint.protocolVersion >= RUST_PTY_HANDOVER_PROTOCOL_VERSION) {
+      let status = await tryCrossProtocolDaemonHandover({
+        legacy: endpoint,
+        current: currentEndpoint
+      })
+      if (status === 'unknown') {
+        const probe = new DaemonClient(endpoint)
+        await probe.ensureConnectedWithin(3000).catch(() => {})
+        if (probe.getDaemonIdentity()?.retainedForChats) {
+          status = 'retained'
+        }
+        probe.disconnect()
+      }
+      if (status === 'retained') {
+        retained.add(new DaemonClient(endpoint))
+        continue
+      }
+      if (
+        status === 'retired' ||
+        (status === 'unknown' &&
+          !(await probeSocket(endpoint.socketPath)) &&
+          !(await legacyDaemonMayStillRun(runtimeDir, endpoint.protocolVersion)))
+      ) {
+        continue
+      }
     }
     remaining.push(endpoint)
   }
@@ -162,4 +183,54 @@ export async function createLegacyDaemonAdapters(
         historyPath
       })
   )
+}
+
+const trackedRetainedRelays = new WeakSet<DaemonClient>()
+
+async function connectRetainedRelay(
+  runtimeDir: string,
+  clients: Set<DaemonClient>,
+  client: DaemonClient
+): Promise<void> {
+  const dropIfGone = async () => {
+    if (
+      !(await probeSocket(client.socketPath)) &&
+      !(await legacyDaemonMayStillRun(runtimeDir, client.protocolVersion)) &&
+      !client.isConnected()
+    ) {
+      clients.delete(client)
+    }
+  }
+  if (!trackedRetainedRelays.has(client)) {
+    trackedRetainedRelays.add(client)
+    client.onDisconnected(() => void dropIfGone())
+    client.connectedListeners.add(() => {
+      if (!client.getDaemonIdentity()?.retainedForChats) {
+        clients.delete(client)
+        client.disconnect()
+      }
+    })
+  }
+  if (!client.isConnected()) {
+    await client.ensureConnectedWithin(3000).catch(dropIfGone)
+  }
+}
+
+/** Reclassify an authenticated chat-only legacy adapter without interrupting its live relay client. */
+export function adoptRetainedRelay(
+  runtimeDir: string,
+  clients: Set<DaemonClient>,
+  adapter: DaemonPtyAdapter
+): void {
+  const client = adapter.detachForRetainedRelays()
+  clients.add(client)
+  void connectRetainedRelay(runtimeDir, clients, client)
+}
+
+/** A retained daemon can finish its last chat before the first relay hello. */
+export async function connectRetainedRelays(
+  runtimeDir: string,
+  clients: Set<DaemonClient>
+): Promise<void> {
+  await Promise.all([...clients].map((client) => connectRetainedRelay(runtimeDir, clients, client)))
 }

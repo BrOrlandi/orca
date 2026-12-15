@@ -73,39 +73,23 @@ export class DaemonClient {
     this.protocolVersion = opts.protocolVersion ?? PROTOCOL_VERSION
   }
 
-  isConnected(): boolean {
-    return this.connected
-  }
-
-  getDaemonIdentity(): DaemonEndpointIdentity | null {
-    return this.daemonIdentity ? { ...this.daemonIdentity } : null
-  }
-
-  getAuthenticatedConnectionGeneration(): number | null {
-    return this.daemonIdentity ? this.connectionGeneration : null
-  }
-
+  isConnected = (): boolean => this.connected
+  getDaemonIdentity = (): DaemonEndpointIdentity | null =>
+    this.daemonIdentity ? { ...this.daemonIdentity } : null
+  getAuthenticatedConnectionGeneration = (): number | null =>
+    this.daemonIdentity ? this.connectionGeneration : null
   /** Purpose-separated key bound to this connection's authenticated daemon start. */
   deriveStartKey(purpose: string): { launchNonce: string; key: Buffer } | null {
     const key = this.connected ? this.authenticatedStartKey : null
     return token.derivePurposeStartKey(key, this.daemonIdentity?.launchNonce, purpose)
   }
-
   /**
    * The last daemon's resize model, kept through a disconnect (the next hello replaces it): null is
    * an older daemon, undefined that no daemon has answered yet.
    */
-  getDaemonResizeModel(): string | null | undefined {
-    return this.daemonResizeModel
-  }
-
-  supportsVisibleProjectionSnapshot(): boolean {
-    return this.visibleProjectionSnapshots
-  }
-
-  hasObservedAuthenticatedDisconnect(): boolean {
-    return this.observedAuthenticatedDisconnect
-  }
+  getDaemonResizeModel = (): string | null | undefined => this.daemonResizeModel
+  supportsVisibleProjectionSnapshot = (): boolean => this.visibleProjectionSnapshots
+  hasObservedAuthenticatedDisconnect = (): boolean => this.observedAuthenticatedDisconnect
 
   async ensureConnected(): Promise<void> {
     return this.ensureConnectedWithTimeout(CONNECT_TIMEOUT_MS, false)
@@ -180,7 +164,21 @@ export class DaemonClient {
       if (!sameDaemonIdentity(controlHello.identity, streamHello.identity)) {
         throw new DaemonProtocolError('Daemon identity changed during connection')
       }
+      let retained = Boolean(
+        controlHello.identity?.retainedForChats || streamHello.identity?.retainedForChats
+      )
+      let boundGeneration = 0
       const streamReader = attachStreamEventReader(this.streamSocket, streamHello, (event) => {
+        if (event.event === 'retainedForChats') {
+          retained = true
+          if (
+            this.connected &&
+            this.connectionGeneration === boundGeneration &&
+            this.daemonIdentity
+          ) {
+            this.daemonIdentity = { ...this.daemonIdentity, retainedForChats: true }
+          }
+        }
         this.eventListeners.each((listener) => listener(event))
       })
       pendingListenerCleanups.push(streamReader.detach)
@@ -193,13 +191,14 @@ export class DaemonClient {
       )
       this.connected = true
       this.observedAuthenticatedDisconnect = false
-      this.daemonIdentity = controlHello.identity
+      this.daemonIdentity =
+        controlHello.identity && retained
+          ? { ...controlHello.identity, retainedForChats: true }
+          : controlHello.identity
       this.daemonResizeModel = controlHello.resizeModel
       this.visibleProjectionSnapshots = controlHello.visibleProjectionSnapshots
       this.disconnectArmed = true
-      this.connectionGeneration++
-
-      const gen = this.connectionGeneration
+      const gen = (boundGeneration = ++this.connectionGeneration)
       pendingListenerCleanups.push(
         armDaemonSocketCloseHandlers(
           this.controlSocket,
@@ -290,22 +289,12 @@ export class DaemonClient {
     })
   }
 
-  onEvent(listener: (event: unknown) => void): () => void {
-    return this.eventListeners.add(listener)
-  }
-
-  onDisconnected(listener: () => void): () => void {
-    return this.disconnectedListeners.add(listener)
-  }
-
+  onEvent = (listener: (event: unknown) => void): (() => void) => this.eventListeners.add(listener)
+  onDisconnected = (listener: () => void): (() => void) => this.disconnectedListeners.add(listener)
   /** Includes a deliberate disconnect, which should not trigger automatic reconnection. */
-  onConnectionClosed(listener: (explicit: boolean) => void): () => void {
-    return this.connectionClosedListeners.add(listener)
-  }
-
-  disconnect(): void {
-    this.resetTransport(true)
-  }
+  onConnectionClosed = (listener: (explicit: boolean) => void): (() => void) =>
+    this.connectionClosedListeners.add(listener)
+  disconnect = (): void => this.resetTransport(true)
 
   private assertConnectionAttemptCurrent(attemptGeneration: number, socket?: Socket): void {
     if (attemptGeneration === this.connectionAttemptGeneration) {

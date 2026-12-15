@@ -38,6 +38,7 @@ export type DaemonEndpointIdentity = {
   /** Honors `shellStartupArgs` and interactive startup-command readiness barrier on `createOrAttach`. */
   shellStartupPlan?: true
   /** Windows: daemon owns its kill-on-close host job through a releasable handle for live handover. */
+  retainedForChats?: true
   windowsReleasableHostJob?: true
   /** Original launch socket/token paths when the daemon rebound from a staged endpoint. */
   launchSocketPath?: string

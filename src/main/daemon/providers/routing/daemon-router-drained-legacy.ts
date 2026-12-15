@@ -13,6 +13,7 @@ import type { DaemonSessionOwnerResolver } from './daemon-session-owner-resoluti
  */
 export class DaemonDrainedLegacyRetirement {
   private readonly monitor: DrainedLegacyRetirementMonitor<DaemonPtyAdapter>
+  private readonly retainedUnsubscribers = new Map<DaemonPtyAdapter, () => void>()
   private disposed = false
 
   constructor(
@@ -21,7 +22,8 @@ export class DaemonDrainedLegacyRetirement {
     private readonly sessionAdapters: ReadonlyMap<string, DaemonPtyAdapter>,
     private readonly retirement: DaemonRouterRetirement,
     private readonly subscriptions: DaemonPtyAdapterSubscriptionFanout,
-    private readonly ownerResolver: DaemonSessionOwnerResolver<DaemonPtyAdapter>
+    private readonly ownerResolver: DaemonSessionOwnerResolver<DaemonPtyAdapter>,
+    private readonly onLegacyRetainedForChats?: (adapter: DaemonPtyAdapter) => void
   ) {
     this.monitor = new DrainedLegacyRetirementMonitor<DaemonPtyAdapter>({
       isActive: (adapter) => adapter !== this.current && this.legacy.includes(adapter),
@@ -42,10 +44,26 @@ export class DaemonDrainedLegacyRetirement {
         this.detachRetiredAdapter(adapter)
       }
     })
+    for (const adapter of this.legacy.slice()) {
+      if (adapter.isRetainedForChats?.()) {
+        this.detachRetainedAdapter(adapter)
+        continue
+      }
+      if (typeof adapter.onRetainedForChats === 'function') {
+        this.retainedUnsubscribers.set(
+          adapter,
+          adapter.onRetainedForChats(() => this.detachRetainedAdapter(adapter))
+        )
+      }
+    }
   }
 
   dispose(): void {
     this.disposed = true
+    for (const unsubscribe of this.retainedUnsubscribers.values()) {
+      unsubscribe()
+    }
+    this.retainedUnsubscribers.clear()
     this.monitor.dispose()
   }
 
@@ -110,7 +128,29 @@ export class DaemonDrainedLegacyRetirement {
     )
   }
 
+  private detachRetainedAdapter(adapter: DaemonPtyAdapter): void {
+    const index = this.legacy.indexOf(adapter)
+    if (this.disposed || index === -1) {
+      return
+    }
+    this.retainedUnsubscribers.get(adapter)?.()
+    this.retainedUnsubscribers.delete(adapter)
+    this.monitor.forget(adapter)
+    this.legacy.splice(index, 1)
+    this.subscriptions.dropAdapter(adapter)
+    this.ownerResolver.dropProvider(adapter, true)
+    if (this.onLegacyRetainedForChats) {
+      this.onLegacyRetainedForChats(adapter)
+    } else {
+      void Promise.resolve()
+        .then(() => adapter.disconnectOnly())
+        .catch(() => undefined)
+    }
+  }
+
   private detachRetiredAdapter(adapter: DaemonPtyAdapter): void {
+    this.retainedUnsubscribers.get(adapter)?.()
+    this.retainedUnsubscribers.delete(adapter)
     this.monitor.forget(adapter)
     const index = this.legacy.indexOf(adapter)
     if (index !== -1) {

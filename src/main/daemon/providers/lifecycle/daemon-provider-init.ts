@@ -16,7 +16,11 @@ import {
   releaseDaemonAdoptionLease,
   takeDaemonAdoptionLeaseRelease
 } from '../../launch/daemon-endpoint-adoption'
-import { createLegacyDaemonAdapters } from '../routing/daemon-legacy-adapters'
+import {
+  adoptRetainedRelay,
+  connectRetainedRelays,
+  createLegacyDaemonAdapters
+} from '../routing/daemon-legacy-adapters'
 import { PROTOCOL_VERSION } from '../../protocol/daemon-protocol-version'
 import {
   discoverNewerProtocolHolds,
@@ -32,6 +36,7 @@ import {
   createOutOfProcessLauncher,
   type DaemonLaunchPolicy
 } from '../../launch/daemon-out-of-process-launcher'
+import type { DaemonClient } from '../../transport/client/daemon-client'
 import type { DaemonProvider } from './daemon-provider-routing'
 import { installDaemonProvider } from './daemon-provider-state'
 import { DegradedDaemonPtyProvider } from '../routing/degraded-daemon-pty-provider'
@@ -127,6 +132,7 @@ export async function initDaemonPtyProvider(
     }
   })
   let legacyAdapters: DaemonPtyAdapter[] = []
+  const retained = new Set<DaemonClient>()
   let routedAdapter: DaemonProvider = newAdapter
   try {
     // Overlap temporary and permanent leases so adoption never leaves a gap.
@@ -137,11 +143,16 @@ export async function initDaemonPtyProvider(
 
     // Adopt older daemons (handing over v69+ Rust-backed sessions into current); newer protocols only hold their tabs.
     const [discoveredLegacyAdapters] = await Promise.all([
-      createLegacyDaemonAdapters(runtimeDir, undefined, {
-        socketPath: info.socketPath,
-        tokenPath: info.tokenPath,
-        protocolVersion: PROTOCOL_VERSION
-      }),
+      createLegacyDaemonAdapters(
+        runtimeDir,
+        undefined,
+        {
+          socketPath: info.socketPath,
+          tokenPath: info.tokenPath,
+          protocolVersion: PROTOCOL_VERSION
+        },
+        retained
+      ),
       discoverNewerProtocolHolds(runtimeDir)
     ])
     legacyAdapters = discoveredLegacyAdapters
@@ -160,7 +171,9 @@ export async function initDaemonPtyProvider(
         : legacyAdapters.length > 0 || isHoldingForNewerProtocolDaemon()
           ? new DaemonPtyRouter({
               current: newAdapter,
-              legacy: legacyAdapters
+              legacy: legacyAdapters,
+              onLegacyRetainedForChats: (adapter) =>
+                adoptRetainedRelay(runtimeDir, retained, adapter)
             })
           : newAdapter
     if (routedAdapter instanceof DegradedDaemonPtyProvider) {
@@ -169,12 +182,19 @@ export async function initDaemonPtyProvider(
     } else if (routedAdapter instanceof DaemonPtyRouter) {
       await routedAdapter.discoverLegacySessions()
     }
+    await connectRetainedRelays(runtimeDir, retained)
     if (signal?.aborted) {
+      for (const client of retained) {
+        client.disconnect()
+      }
       // Recheck after discovery; release uninstalled leases without killing live sessions.
       await routedAdapter.disconnectOnly()
       return
     }
   } catch (error) {
+    for (const client of retained) {
+      client.disconnect()
+    }
     try {
       await cleanupFailedDaemonAdoption(newSpawner, newAdapter, legacyAdapters)
     } catch (cleanupError) {
@@ -182,7 +202,7 @@ export async function initDaemonPtyProvider(
     }
     throw error
   }
-  installDaemonProvider(newSpawner, routedAdapter)
+  installDaemonProvider(newSpawner, routedAdapter, retained)
   installSeveredDaemonController(createSeveredDaemonController())
   if (quarantine !== 'host-image-severed') {
     clearSeveredDaemon()

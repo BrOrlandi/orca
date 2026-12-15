@@ -51,10 +51,14 @@ export class DaemonSessionOwnerResolver<T extends IPtyProvider> {
     this.forgetRoutesOf(provider)
   }
 
-  /** Remove a cleanly retired legacy provider from all future inventory and routing lookups. */
-  dropProvider(provider: T): void {
+  /** Remove a retired or chat-only legacy provider; chat-only drops keep an in-flight inventory valid. */
+  dropProvider(provider: T, preserveInFlight = false): void {
     this.forgetProvider(provider)
-    this.invalidateInventory()
+    if (preserveInFlight) {
+      this.cachedInventory = null
+    } else {
+      this.invalidateInventory()
+    }
   }
 
   private forgetRoutesOf(provider: T): void {
@@ -77,9 +81,8 @@ export class DaemonSessionOwnerResolver<T extends IPtyProvider> {
     }
   }
 
-  async spawnAttachOnly(opts: PtySpawnOptions & { sessionId: string }): Promise<PtySpawnResult> {
-    return spawnDaemonAttachOnly(opts, this.providers, this.routes, this.routeIncarnations, this)
-  }
+  spawnAttachOnly = (opts: PtySpawnOptions & { sessionId: string }): Promise<PtySpawnResult> =>
+    spawnDaemonAttachOnly(opts, this.providers, this.routes, this.routeIncarnations, this)
 
   probe(sessionId: string): Promise<boolean | null> {
     return probeDaemonSessionOwner({
@@ -202,13 +205,10 @@ export class DaemonSessionOwnerResolver<T extends IPtyProvider> {
     this.setRoute(sessionId, provider, incarnationId)
   }
 
-  getRouteIncarnation(sessionId: string): string | undefined {
-    return this.routeIncarnations.get(sessionId)
-  }
-
-  getVerifiedRoute(sessionId: string): IPtyProvider | undefined {
-    return this.routeIncarnations.has(sessionId) ? this.routes.get(sessionId) : undefined
-  }
+  getRouteIncarnation = (sessionId: string): string | undefined =>
+    this.routeIncarnations.get(sessionId)
+  getVerifiedRoute = (sessionId: string): IPtyProvider | undefined =>
+    this.routeIncarnations.has(sessionId) ? this.routes.get(sessionId) : undefined
 
   hasProvenWslPty(sessionId: string, expectedIncarnationId?: string): boolean {
     const incarnation = this.getRouteIncarnation(sessionId)
@@ -309,17 +309,18 @@ export class DaemonSessionOwnerResolver<T extends IPtyProvider> {
     epoch: number,
     replaceEstablishedRoutes = false
   ): OwnerInventory<T> {
+    const activeEntries = entries.filter((entry) => this.providers.includes(entry.provider))
     // Every reader discards an outdated inventory, so indexing its rows would be wasted work.
     if (epoch !== this.epoch) {
       return {
         candidatesBySessionId: new Map(),
         complete: false,
         epoch,
-        failure: entries.find((entry) => entry.failure)?.failure
+        failure: activeEntries.find((entry) => entry.failure)?.failure
       }
     }
     return indexDaemonOwnerInventory(
-      entries,
+      activeEntries,
       epoch,
       this.epoch,
       (id, provider, incarnationId) => this.setRoute(id, provider, incarnationId),

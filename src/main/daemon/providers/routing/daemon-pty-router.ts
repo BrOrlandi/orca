@@ -38,7 +38,11 @@ export class DaemonPtyRouter implements IPtyProvider {
   readonly retirement = new DaemonRouterRetirement(() => this.allAdapters())
   private readonly drainedLegacy: DaemonDrainedLegacyRetirement
 
-  constructor(opts: { current: DaemonPtyAdapter; legacy: DaemonPtyAdapter[] }) {
+  constructor(opts: {
+    current: DaemonPtyAdapter
+    legacy: DaemonPtyAdapter[]
+    onLegacyRetainedForChats?: (adapter: DaemonPtyAdapter) => void
+  }) {
     this.current = opts.current
     // Drop generations that finished retiring during an async restart handoff before mounting them.
     this.legacy = opts.legacy.filter((adapter) => adapter.hasRetiredForIdle?.() !== true)
@@ -73,7 +77,8 @@ export class DaemonPtyRouter implements IPtyProvider {
       this.sessionAdapters,
       this.retirement,
       this.subscriptions,
-      this.ownerResolver
+      this.ownerResolver,
+      opts.onLegacyRetainedForChats
     )
     this.legacyExitProof.record(this.legacy)
   }
@@ -266,17 +271,10 @@ export class DaemonPtyRouter implements IPtyProvider {
     return retireExitedLegacyAdapter({ adapter, error, current, legacy, exitProof, subscriptions })
   }
 
-  async getDefaultShell(): Promise<string> {
-    return this.current.getDefaultShell()
-  }
-
-  async getProfiles(): Promise<{ name: string; path: string }[]> {
-    return this.current.getProfiles()
-  }
-
-  onData(callback: (payload: DaemonPtyRouterDataEvent) => void): () => void {
-    return this.subscriptions.onData(callback)
-  }
+  getDefaultShell = (): Promise<string> => this.current.getDefaultShell()
+  getProfiles = (): Promise<{ name: string; path: string }[]> => this.current.getProfiles()
+  onData = (cb: (payload: DaemonPtyRouterDataEvent) => void): (() => void) =>
+    this.subscriptions.onData(cb)
 
   onBackgroundStreamEvent(callback: (payload: PtyBackgroundStreamEvent) => void): () => void {
     return this.subscriptions.onBackgroundStreamEvent(callback)
