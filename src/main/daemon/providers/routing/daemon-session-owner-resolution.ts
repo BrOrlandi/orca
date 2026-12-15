@@ -287,7 +287,7 @@ export class DaemonSessionOwnerResolver<T extends IPtyProvider> {
             this.forgetProvider(provider)
             return { provider, processes: [] }
           }
-          if (epoch === this.epoch) {
+          if (epoch === this.epoch && this.providers.includes(provider)) {
             this.failedProviderCooldowns.set(provider, Date.now() + FAILED_PROVIDER_COOLDOWN_MS)
           }
           return { provider, processes: null, failure: { error } }

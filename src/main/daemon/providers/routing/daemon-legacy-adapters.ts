@@ -139,49 +139,75 @@ export async function createLegacyDaemonAdapters(
   retained = new Set<DaemonClient>()
 ): Promise<DaemonPtyAdapter[]> {
   const endpoints = await discoverLegacyDaemonEndpoints(runtimeDir)
-  const remaining: DiscoveredLegacyDaemonEndpoint[] = []
+  const remaining: DaemonPtyAdapter[] = []
   for (const endpoint of endpoints) {
+    let imported: string | undefined
     if (currentEndpoint && endpoint.protocolVersion >= RUST_PTY_HANDOVER_PROTOCOL_VERSION) {
       let status = await tryCrossProtocolDaemonHandover({
+        onImported: (nonce) => void (imported = nonce),
         legacy: endpoint,
         current: currentEndpoint
       })
       if (status === 'unknown') {
         const probe = new DaemonClient(endpoint)
         await probe.ensureConnectedWithin(3000).catch(() => {})
-        if (probe.getDaemonIdentity()?.retainedForChats) {
-          status = 'retained'
-        }
+        const identity = probe.getDaemonIdentity()
         probe.disconnect()
+        if (identity?.retainedForChats) {
+          status = 'retained'
+        } else if (identity && identity.launchNonce !== imported) {
+          imported = undefined
+        } else if (await endpointGone(runtimeDir, probe)) {
+          continue
+        }
       }
       if (status === 'retained') {
         retained.add(new DaemonClient(endpoint))
         continue
       }
-      if (
-        status === 'retired' ||
-        (status === 'unknown' &&
-          !(await probeSocket(endpoint.socketPath)) &&
-          !(await legacyDaemonMayStillRun(runtimeDir, endpoint.protocolVersion)))
-      ) {
+      if (status === 'retired') {
         continue
       }
     }
-    remaining.push(endpoint)
+    const options = { ...endpoint, profileScope: runtimeDir, runtimeDir, historyPath }
+    remaining.push(
+      imported ? new ImportedLegacyAdapter(options, imported) : new DaemonPtyAdapter(options)
+    )
   }
-  // Preserve old-protocol sessions without respawning into new code and environment semantics.
-  // Cleanup history so a later protocol reusing the session ID cannot restore stale scrollback.
-  return remaining.map(
-    ({ socketPath, tokenPath, pidPath, protocolVersion }) =>
-      new DaemonPtyAdapter({
-        socketPath,
-        tokenPath,
-        pidPath,
-        profileScope: runtimeDir,
-        runtimeDir,
-        protocolVersion,
-        historyPath
-      })
+  return remaining
+}
+
+// A confirmed source can finish its last chat between the socket probe and our first hello.
+class ImportedLegacyAdapter extends DaemonPtyAdapter {
+  constructor(
+    opts: ConstructorParameters<typeof DaemonPtyAdapter>[0],
+    private readonly source: string
+  ) {
+    super(opts)
+  }
+
+  override async listProcesses(opts?: Parameters<DaemonPtyAdapter['listProcesses']>[0]) {
+    try {
+      return await super.listProcesses(opts)
+    } catch (error) {
+      if (
+        this.runtimeDir &&
+        (await endpointGone(this.runtimeDir, this.client)) &&
+        (this.lastAuthenticatedIdentity?.launchNonce ?? this.source) === this.source
+      ) {
+        this.client.legacyReleaseListeners.forEach((notify) => notify(false))
+        return []
+      }
+      throw error
+    }
+  }
+}
+
+async function endpointGone(dir: string, client: DaemonClient): Promise<boolean> {
+  return (
+    !(await probeSocket(client.socketPath)) &&
+    !(await legacyDaemonMayStillRun(dir, client.protocolVersion)) &&
+    !client.isConnected()
   )
 }
 
@@ -193,11 +219,7 @@ async function connectRetainedRelay(
   client: DaemonClient
 ): Promise<void> {
   const dropIfGone = async () => {
-    if (
-      !(await probeSocket(client.socketPath)) &&
-      !(await legacyDaemonMayStillRun(runtimeDir, client.protocolVersion)) &&
-      !client.isConnected()
-    ) {
+    if (await endpointGone(runtimeDir, client)) {
       clients.delete(client)
     }
   }

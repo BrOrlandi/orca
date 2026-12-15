@@ -45,7 +45,7 @@ export class RustPtyHostClient {
   private closed = false
   private shuttingDown = false
   private detaching = false
-  private handoverPrepared = false
+  private onHandoverEvicted?: () => void
   private readonly onClosed: () => void
   private readonly exitHook: () => void
 
@@ -151,18 +151,18 @@ export class RustPtyHostClient {
     return isRecord(payload) && payload.pong === true
   }
 
-  async prepareHandover(handoverId: string): Promise<boolean> {
+  async prepareHandover(handoverId: string, onEvicted: () => void = () => {}): Promise<boolean> {
     const payload = await this.rpc.call({ op: 'prepareHandover', handoverId }, 5_000)
     if (!isRecord(payload) || typeof payload.controllerEpoch !== 'number') {
       throw new Error('Invalid prepareHandover response from orca-terminal-host')
     }
-    this.handoverPrepared = true
+    this.onHandoverEvicted = onEvicted
     return payload.handoverId === handoverId
   }
 
   async abortHandover(timeoutMs = 5_000): Promise<void> {
     await this.rpc.call({ op: 'abortHandover' }, timeoutMs)
-    this.handoverPrepared = false
+    this.onHandoverEvicted = undefined
   }
 
   async resumeStream(timeoutMs = 5_000): Promise<void> {
@@ -290,11 +290,13 @@ export class RustPtyHostClient {
     this.closed = true
     process.removeListener('exit', this.exitHook)
     this.onClosed()
+    // A prepared controller loses its PTYs before the completion RPC can arrive.
+    this.onHandoverEvicted?.()
     this.rpc.rejectAll(error)
     this.earlyEvents.clear()
     try {
       const liveHandles = Array.from(this.handles.values())
-      const detachOnly = this.detaching || this.handoverPrepared
+      const detachOnly = this.detaching || !!this.onHandoverEvicted
       if (!this.shuttingDown && !detachOnly && liveHandles.length > 0) {
         console.warn(
           `[rust-pty-host] bridge lost (${error.message}); ending ${liveHandles.length} live PTY(s) as host loss`

@@ -17,7 +17,6 @@ type DaemonServerLifecycleOptions = {
   }
   endpoint: DaemonEndpointLifecycle
   log: DaemonFileLog
-  isDraining?: () => boolean
   isIdle: () => boolean
   disposeResources: () => Promise<void>
   onIdleShutdown: () => void
@@ -41,7 +40,9 @@ export class DaemonServerLifecycle {
 
   constructor(private readonly options: DaemonServerLifecycleOptions) {}
 
-  isAcceptingWork = (): boolean => this.state === 'running'
+  isAcceptingWork(): boolean {
+    return this.state === 'running'
+  }
 
   async start(handleConnection: (socket: Socket) => void): Promise<void> {
     this.server = await this.listenAndPublish(handleConnection)
@@ -141,7 +142,7 @@ export class DaemonServerLifecycle {
   onAuthenticatedPair(): void {
     this.initialAdoptionDeadlineMs = null
     this.cancelInitialAdoptionTimer()
-    if (!this.options.endpoint.lost && !this.options.isDraining?.()) {
+    if (!this.options.endpoint.lost) {
       this.retirementRequested = false
     }
   }
@@ -152,8 +153,7 @@ export class DaemonServerLifecycle {
     }
   }
 
-  onEndpointOwnershipLost = (): void => this.requestDrainRetirement()
-  requestDrainRetirement(): void {
+  onEndpointOwnershipLost(): void {
     this.retirementRequested = true
     this.reevaluateIdleShutdown()
   }

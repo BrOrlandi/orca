@@ -268,7 +268,12 @@ export class DaemonPtyRouter implements IPtyProvider {
 
   private retireExitedLegacy(adapter: DaemonPtyAdapter, error: unknown): ExitedLegacyVerdict {
     const { current, legacy, legacyExitProof: exitProof, subscriptions } = this
-    return retireExitedLegacyAdapter({ adapter, error, current, legacy, exitProof, subscriptions })
+    const args = { adapter, error, current, legacy, exitProof, subscriptions }
+    const verdict = retireExitedLegacyAdapter(args)
+    if (verdict === 'retired') {
+      this.drainedLegacy.forget(adapter)
+    }
+    return verdict
   }
 
   getDefaultShell = (): Promise<string> => this.current.getDefaultShell()
@@ -313,8 +318,7 @@ export class DaemonPtyRouter implements IPtyProvider {
   }
 
   dispose(): void {
-    this.drainedLegacy.dispose()
-    this.subscriptions.dispose()
+    this.disposeRouterOnly()
     for (const adapter of this.allAdapters()) {
       adapter.dispose()
     }
@@ -327,14 +331,11 @@ export class DaemonPtyRouter implements IPtyProvider {
   }
 
   async disconnectOnly(): Promise<void> {
-    this.drainedLegacy.dispose()
-    this.subscriptions.dispose()
+    this.disposeRouterOnly()
     await Promise.all([...this.allAdapters()].map((adapter) => adapter.disconnectOnly()))
   }
 
-  getCurrentAdapter(): DaemonPtyAdapter {
-    return this.current
-  }
+  getCurrentAdapter = (): DaemonPtyAdapter => this.current
 
   // Preserve array identity while removing exited legacy adapters in place.
   getLegacyAdapters(): readonly DaemonPtyAdapter[] {

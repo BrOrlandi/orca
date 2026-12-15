@@ -103,11 +103,6 @@ async function runRestartDaemon(
   // Manual restart explicitly clears crash-loop containment so the UI can recover a wedged host.
   currentSpawner.resetRespawnWindow()
   const currentOnly = getCurrentDaemonAdapter(currentAdapter)
-  // Retired generations cannot answer inventories; drop their routes.
-  const legacyAdapters = getLegacyDaemonAdapters(currentAdapter).filter(
-    (legacy) => !legacy.hasRetiredForIdle() && !legacy.isRetainedForChats?.()
-  )
-
   // Fan out exits before teardown: daemon shutdown does not deliver session exits to the renderer.
   const fallbackKilledCount =
     currentAdapter instanceof DegradedDaemonPtyProvider
@@ -202,16 +197,7 @@ async function runRestartDaemon(
     await newCurrent.establishLifecycleLease()
     releaseDaemonAdoptionLease(currentSpawner.getHandle())
 
-    // Preserve legacy adapter instances and newer-protocol holds on the new router.
-    newProvider =
-      legacyAdapters.length > 0 || isHoldingForNewerProtocolDaemon()
-        ? new DaemonPtyRouter({
-            current: newCurrent,
-            legacy: legacyAdapters,
-            onLegacyRetainedForChats: (adapter) =>
-              adoptRetainedRelay(runtimeDir, getRetainedRelayClients(), adapter)
-          })
-        : newCurrent
+    newProvider = createRestartedProvider(currentAdapter, newCurrent, runtimeDir)
     if (newProvider instanceof DaemonPtyRouter) {
       await newProvider.discoverLegacySessions()
     }
@@ -274,4 +260,23 @@ async function assertDaemonEndpointOwner(
   } finally {
     client.disconnect()
   }
+}
+
+export function createRestartedProvider(
+  currentAdapter: DaemonProvider,
+  newCurrent: DaemonPtyAdapter,
+  runtimeDir: string
+): DaemonPtyAdapter | DaemonPtyRouter {
+  // Preserve legacy adapter instances and newer-protocol holds on the new router.
+  const legacyAdapters = getLegacyDaemonAdapters(currentAdapter).filter(
+    (legacy) => !legacy.hasRetiredForIdle()
+  )
+  return legacyAdapters.length > 0 || isHoldingForNewerProtocolDaemon()
+    ? new DaemonPtyRouter({
+        current: newCurrent,
+        legacy: legacyAdapters,
+        onLegacyRetainedForChats: (adapter) =>
+          adoptRetainedRelay(runtimeDir, getRetainedRelayClients(), adapter)
+      })
+    : newCurrent
 }

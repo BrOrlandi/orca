@@ -63,7 +63,8 @@ export function canImportTerminalHostHandover(
 export async function exportTerminalHostHandover(
   access: TerminalHostHandoverAccess,
   bundleDir: string,
-  requireFence = false
+  requireFence: boolean,
+  onEvicted: () => void
 ): Promise<ExportHandoverStateResult> {
   if (process.platform === 'win32' && !canReleaseHostProcessKillOnCloseJob()) {
     return { ok: false, reason: 'windows_host_job_unreleasable' }
@@ -89,7 +90,7 @@ export async function exportTerminalHostHandover(
   }
 
   const handoverId = randomBytes(16).toString('hex')
-  const fenced = await rustClient.prepareHandover(handoverId)
+  const fenced = await rustClient.prepareHandover(handoverId, onEvicted)
   if (requireFence && !fenced) {
     await rustClient.abortHandover()
     return { ok: false, reason: 'provider_relays_active' }

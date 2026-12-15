@@ -1,3 +1,12 @@
+import {
+  detachSharedRustPtyHostClient,
+  getActiveRustPtyHostClient
+} from '../../pty/rust-pty-host/pty-backend'
+import type { RustPtyHostClient } from '../../pty/rust-pty-host/rust-pty-host-client'
+import { releaseHostProcessKillOnCloseJob } from '../../windows/windows-pty-job'
+import { detachTerminalHostSessionsForHandover } from '../terminal-host/terminal-host-handover'
+import type { CompleteHandoverRetirementResult } from '../protocol/daemon-handover-protocol'
+import type { DaemonHandoverContext } from './daemon-handover-requests'
 import { setImmediate as waitForImmediate } from 'node:timers/promises'
 import type { DaemonAutomaticWorkGuard } from '../admission/daemon-automatic-work-guard'
 import type { HostTerminalPolicy } from '../admission/host-terminal-policy'
@@ -125,3 +134,66 @@ export async function disposeDaemonServerResources(deps: {
   await waitForImmediate()
   deps.connections.dispose()
 }
+
+export class DaemonHandoverRetirement {
+  private pending: Promise<CompleteHandoverRetirementResult> | null = null
+  state: 'open' | 'draining' | 'retired' = 'open'
+
+  commit(
+    source: HandoverSource,
+    ctx: DaemonHandoverContext,
+    reply?: { clientId: string; requestId: string }
+  ): Promise<CompleteHandoverRetirementResult> {
+    const socket = reply && ctx.connections().get(reply.clientId)?.controlSocket
+    if (this.pending) {
+      return this.pending
+    }
+
+    if (!source && this.state === 'open') {
+      return Promise.reject(new Error('No handover in progress'))
+    }
+    const exportedClient = source?.client
+    const retain = (source?.allowActiveRelays || this.state === 'draining') && !ctx.relays().idle()
+    this.state = retain ? 'draining' : 'retired'
+    // Release Windows KILL_ON_JOB_CLOSE before arming shutdown deadline or awaiting detach so a stall/throw never kills adopted PTYs.
+    if (source && !releaseHostProcessKillOnCloseJob()) {
+      ctx.lifecycle().protectAdoptedHost(exportedClient?.hostPid ?? null)
+      const phase = reply ? 'complete-retirement' : 'abort-after-commit'
+      ctx.log().log('handover-windows-job-release-failed', { phase })
+    }
+    const fence = () => {
+      this.state = 'retired'
+      const close = ctx.lifecycle().beginOrdinaryShutdownFence()
+      // Unlink owned PID/token immediately so staged rebind does not hit EEXIST on Attempt 1.
+      ctx.lifecycle().unlinkOwnedArtifacts()
+      return close
+    }
+    const serverClose = retain ? null : fence()
+    this.pending = Promise.resolve().then(async (): Promise<CompleteHandoverRetirementResult> => {
+      if (source) {
+        ctx.stopHostTerminals()
+        detachTerminalHostSessionsForHandover(ctx.hostHandover())
+        if (exportedClient && getActiveRustPtyHostClient() === exportedClient) {
+          await detachSharedRustPtyHostClient().catch(() => {})
+        }
+        ctx.notifyRetainedForChats?.()
+      }
+      if (!serverClose && !ctx.relays().idle()) {
+        // Losing terminal ownership starts the same idle drain as endpoint replacement.
+        ctx.lifecycle().onEndpointOwnershipLost()
+        this.pending = null
+        return { retiring: false, retainedForChats: true }
+      }
+      const close = serverClose ?? fence()
+      if (reply && socket) {
+        ctx.lifecycle().deferRpcShutdownUntilReply(reply.clientId, reply.requestId, socket, close)
+      } else {
+        ctx.lifecycle().finishRpcShutdownWithoutReply(close)
+      }
+      return { retiring: true }
+    })
+    return this.pending
+  }
+}
+
+type HandoverSource = { client: RustPtyHostClient | null; allowActiveRelays: boolean } | null

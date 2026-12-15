@@ -232,6 +232,7 @@ export async function trySameProtocolDaemonHandover(params: {
  * into the already-running current-protocol daemon and retires the legacy daemon cleanly.
  */
 export async function tryCrossProtocolDaemonHandover(params: {
+  onImported?: (launchNonce: string) => void
   legacy: { protocolVersion: number; socketPath: string; tokenPath: string; pidPath: string }
   current: { protocolVersion: number; socketPath: string; tokenPath: string }
 }): Promise<'retired' | 'retained' | 'unknown' | 'skipped'> {
@@ -296,6 +297,9 @@ export async function tryCrossProtocolDaemonHandover(params: {
       throw importOutcome.error
     }
     exportedBundlePath = null
+    if (launchNonce) {
+      params.onImported?.(launchNonce)
+    }
     const status = await retireLegacyHandoverSource(legacyClient, legacy, launchNonce)
     const versions = { fromVersion: legacy.protocolVersion, toVersion: current.protocolVersion }
     reportHandoverSucceeded(importOutcome, versions)

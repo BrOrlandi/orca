@@ -158,7 +158,10 @@ export class DaemonServer {
       onConnectionAccepted: () => this.lifecycle.onConnectionAccepted(),
       onAuthenticatedPair: () => {
         options.onAuthenticatedClientPair?.()
-        this.lifecycle.onAuthenticatedPair()
+        // A chat reconnect cannot cancel retirement after terminal ownership moved.
+        if (!this.handover.isDrainingForRelays) {
+          this.lifecycle.onAuthenticatedPair()
+        }
       },
       onLastAuthenticatedClientDisconnected: () =>
         this.lifecycle.onLastAuthenticatedClientDisconnected(),
@@ -198,7 +201,6 @@ export class DaemonServer {
       endpoint: this.endpoint,
       log: this.log,
       isIdle: () => this.isIdle(),
-      isDraining: () => this.handover.isDrainingForRelays,
       disposeResources: () => this.disposeResources(),
       onIdleShutdown: options.onIdleShutdown ?? (() => {}),
       onRpcShutdown: options.onRpcShutdown ?? (() => {}),
@@ -235,10 +237,8 @@ export class DaemonServer {
       relays: this.relays
     }
     this.requestRouter = createDaemonServerRequestRouter(routerDeps)
-    this.handoverCtx = buildDaemonHandoverContext(
-      { ...routerDeps, endpoint: this.endpoint, launchEndpoint: options },
-      this.automaticWork
-    )
+    const deps = { ...routerDeps, endpoint: this.endpoint, launchEndpoint: options }
+    this.handoverCtx = buildDaemonHandoverContext(deps, this.automaticWork)
     this.stopStreamBacklogProbe = startDaemonStreamBacklogProbe(
       daemonClientBacklogSampler(this.connections, this.streamDataBatcher, this.transientFactRelay)
     )

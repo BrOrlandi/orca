@@ -142,25 +142,21 @@ export async function initDaemonPtyProvider(
     newAdapter.watchStaleBundleDaemon()
 
     // Adopt older daemons (handing over v69+ Rust-backed sessions into current); newer protocols only hold their tabs.
+    const { socketPath, tokenPath } = info
+    const current = { socketPath, tokenPath, protocolVersion: PROTOCOL_VERSION }
     const [discoveredLegacyAdapters] = await Promise.all([
-      createLegacyDaemonAdapters(
-        runtimeDir,
-        undefined,
-        {
-          socketPath: info.socketPath,
-          tokenPath: info.tokenPath,
-          protocolVersion: PROTOCOL_VERSION
-        },
-        retained
-      ),
+      createLegacyDaemonAdapters(runtimeDir, undefined, current, retained),
       discoverNewerProtocolHolds(runtimeDir)
     ])
     legacyAdapters = discoveredLegacyAdapters
+    const onLegacyRetainedForChats = (adapter: DaemonPtyAdapter) =>
+      adoptRetainedRelay(runtimeDir, retained, adapter)
     routedAdapter =
       launchMode === 'degraded-new-pty-fallback'
         ? new DegradedDaemonPtyProvider({
             current: newAdapter,
             legacy: legacyAdapters,
+            onLegacyRetainedForChats,
             fallback: getLocalPtyProvider(),
             // A severed daemon can pass health checks; require a new incarnation before routing fresh terminals.
             probeCurrentDaemonSpawn: async () =>
@@ -172,8 +168,7 @@ export async function initDaemonPtyProvider(
           ? new DaemonPtyRouter({
               current: newAdapter,
               legacy: legacyAdapters,
-              onLegacyRetainedForChats: (adapter) =>
-                adoptRetainedRelay(runtimeDir, retained, adapter)
+              onLegacyRetainedForChats
             })
           : newAdapter
     if (routedAdapter instanceof DegradedDaemonPtyProvider) {
@@ -184,17 +179,13 @@ export async function initDaemonPtyProvider(
     }
     await connectRetainedRelays(runtimeDir, retained)
     if (signal?.aborted) {
-      for (const client of retained) {
-        client.disconnect()
-      }
+      retained.forEach((client) => client.disconnect())
       // Recheck after discovery; release uninstalled leases without killing live sessions.
       await routedAdapter.disconnectOnly()
       return
     }
   } catch (error) {
-    for (const client of retained) {
-      client.disconnect()
-    }
+    retained.forEach((client) => client.disconnect())
     try {
       await cleanupFailedDaemonAdoption(newSpawner, newAdapter, legacyAdapters)
     } catch (cleanupError) {

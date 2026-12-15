@@ -46,13 +46,13 @@ export class DaemonDrainedLegacyRetirement {
     })
     for (const adapter of this.legacy.slice()) {
       if (adapter.isRetainedForChats?.()) {
-        this.detachRetainedAdapter(adapter)
+        this.detachRetiredAdapter(adapter, true)
         continue
       }
-      if (typeof adapter.onRetainedForChats === 'function') {
+      if (typeof adapter.onLegacyReleased === 'function') {
         this.retainedUnsubscribers.set(
           adapter,
-          adapter.onRetainedForChats(() => this.detachRetainedAdapter(adapter))
+          adapter.onLegacyReleased((retained) => this.detachRetiredAdapter(adapter, retained))
         )
       }
     }
@@ -128,36 +128,24 @@ export class DaemonDrainedLegacyRetirement {
     )
   }
 
-  private detachRetainedAdapter(adapter: DaemonPtyAdapter): void {
-    const index = this.legacy.indexOf(adapter)
-    if (this.disposed || index === -1) {
-      return
-    }
+  forget(adapter: DaemonPtyAdapter): void {
     this.retainedUnsubscribers.get(adapter)?.()
     this.retainedUnsubscribers.delete(adapter)
     this.monitor.forget(adapter)
-    this.legacy.splice(index, 1)
-    this.subscriptions.dropAdapter(adapter)
-    this.ownerResolver.dropProvider(adapter, true)
-    if (this.onLegacyRetainedForChats) {
-      this.onLegacyRetainedForChats(adapter)
-    } else {
-      void Promise.resolve()
-        .then(() => adapter.disconnectOnly())
-        .catch(() => undefined)
-    }
   }
 
-  private detachRetiredAdapter(adapter: DaemonPtyAdapter): void {
-    this.retainedUnsubscribers.get(adapter)?.()
-    this.retainedUnsubscribers.delete(adapter)
-    this.monitor.forget(adapter)
+  private detachRetiredAdapter(adapter: DaemonPtyAdapter, retained?: boolean): void {
+    this.forget(adapter)
     const index = this.legacy.indexOf(adapter)
     if (index !== -1) {
       this.legacy.splice(index, 1)
     }
     this.subscriptions.dropAdapter(adapter)
-    this.ownerResolver.dropProvider(adapter)
+    this.ownerResolver.dropProvider(adapter, retained !== undefined)
+    if (retained && this.onLegacyRetainedForChats) {
+      this.onLegacyRetainedForChats(adapter)
+      return
+    }
     void Promise.resolve()
       .then(() => adapter.disconnectOnly())
       .catch(() => undefined)

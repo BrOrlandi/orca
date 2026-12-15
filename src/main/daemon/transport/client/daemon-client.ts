@@ -62,6 +62,7 @@ export class DaemonClient {
   private eventListeners = new DaemonClientListeners<(event: unknown) => void>()
   private disconnectedListeners = new DaemonClientListeners<() => void>()
   private connectionClosedListeners = new DaemonClientListeners<(explicit: boolean) => void>()
+  readonly legacyReleaseListeners = new Set<(retained: boolean) => void>()
   /** Run after each completed hello; `getDaemonIdentity()` then names the daemon start it reached. */
   readonly connectedListeners = new DaemonClientListeners<() => void>()
   private requestCounter = 0
@@ -73,11 +74,18 @@ export class DaemonClient {
     this.protocolVersion = opts.protocolVersion ?? PROTOCOL_VERSION
   }
 
-  isConnected = (): boolean => this.connected
-  getDaemonIdentity = (): DaemonEndpointIdentity | null =>
-    this.daemonIdentity ? { ...this.daemonIdentity } : null
-  getAuthenticatedConnectionGeneration = (): number | null =>
-    this.daemonIdentity ? this.connectionGeneration : null
+  isConnected(): boolean {
+    return this.connected
+  }
+
+  getDaemonIdentity(): DaemonEndpointIdentity | null {
+    return this.daemonIdentity ? { ...this.daemonIdentity } : null
+  }
+
+  getAuthenticatedConnectionGeneration(): number | null {
+    return this.daemonIdentity ? this.connectionGeneration : null
+  }
+
   /** Purpose-separated key bound to this connection's authenticated daemon start. */
   deriveStartKey(purpose: string): { launchNonce: string; key: Buffer } | null {
     const key = this.connected ? this.authenticatedStartKey : null
@@ -164,19 +172,15 @@ export class DaemonClient {
       if (!sameDaemonIdentity(controlHello.identity, streamHello.identity)) {
         throw new DaemonProtocolError('Daemon identity changed during connection')
       }
-      let retained = Boolean(
-        controlHello.identity?.retainedForChats || streamHello.identity?.retainedForChats
-      )
-      let boundGeneration = 0
+      const identity = controlHello.identity
+      if (identity && streamHello.identity?.retainedForChats) {
+        identity.retainedForChats = true
+      }
       const streamReader = attachStreamEventReader(this.streamSocket, streamHello, (event) => {
-        if (event.event === 'retainedForChats') {
-          retained = true
-          if (
-            this.connected &&
-            this.connectionGeneration === boundGeneration &&
-            this.daemonIdentity
-          ) {
-            this.daemonIdentity = { ...this.daemonIdentity, retainedForChats: true }
+        if (event.event === 'retainedForChats' && identity) {
+          identity.retainedForChats = true
+          if (this.daemonIdentity === identity) {
+            this.legacyReleaseListeners.forEach((notify) => notify(true))
           }
         }
         this.eventListeners.each((listener) => listener(event))
@@ -191,14 +195,13 @@ export class DaemonClient {
       )
       this.connected = true
       this.observedAuthenticatedDisconnect = false
-      this.daemonIdentity =
-        controlHello.identity && retained
-          ? { ...controlHello.identity, retainedForChats: true }
-          : controlHello.identity
+      this.daemonIdentity = controlHello.identity
       this.daemonResizeModel = controlHello.resizeModel
       this.visibleProjectionSnapshots = controlHello.visibleProjectionSnapshots
       this.disconnectArmed = true
-      const gen = (boundGeneration = ++this.connectionGeneration)
+      this.connectionGeneration++
+
+      const gen = this.connectionGeneration
       pendingListenerCleanups.push(
         armDaemonSocketCloseHandlers(
           this.controlSocket,
@@ -210,6 +213,9 @@ export class DaemonClient {
       controlBootstrap.stop()
       this.cleanupSocketListeners = cleanupPendingListeners
       this.connectedListeners.eachIsolated((listener) => listener())
+      if (identity?.retainedForChats) {
+        this.legacyReleaseListeners.forEach((notify) => notify(true))
+      }
     } catch (error) {
       cleanupPendingListeners()
       this.resetTransport()
