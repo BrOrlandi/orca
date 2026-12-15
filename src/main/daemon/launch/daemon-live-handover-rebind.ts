@@ -153,13 +153,20 @@ export async function pruneStaleHandoverBundles(
 export async function abortExportedHandover(
   sourceClient: Pick<DaemonClient, 'request'>,
   bundlePath: string | null,
-  keepBundle: boolean
-): Promise<void> {
-  if (!bundlePath) {
-    return
+  keepBundle: boolean,
+  exportRequested = false
+): Promise<boolean> {
+  if (!bundlePath && !exportRequested) {
+    return true
   }
-  await sourceClient.request('abortHandoverState', undefined, 3_000).catch(() => {})
-  await pruneStaleHandoverBundles(dirname(bundlePath), keepBundle ? bundlePath : undefined)
+  const aborted = await sourceClient.request('abortHandoverState', undefined, 3_000).then(
+    () => true,
+    () => false
+  )
+  if (bundlePath) {
+    await pruneStaleHandoverBundles(dirname(bundlePath), keepBundle ? bundlePath : undefined)
+  }
+  return aborted
 }
 
 export function stagingEndpointsFor(runtimeDir: string, socketPath: string) {
