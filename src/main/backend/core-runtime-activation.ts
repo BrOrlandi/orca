@@ -257,7 +257,7 @@ export async function activateBackendRuntime(
   runtime.agentTransitions.seedRestoredRows()
   void runtime.sidebarFacts?.reconcileSortStampTiers(getLocalPtyProvider())
 
-  registerOrcadRuntimeShutdownSteps(runtime, registerCleanup)
+  registerOrcadRuntimeShutdownSteps(runtime, profileStore, registerCleanup)
   returnFreePagesAtStop = async () => {
     const { maintainOrchestrationDbAtQuit } =
       await import('../runtime/orchestration/db/maintenance/orchestration-db-incremental-conversion')
@@ -266,7 +266,7 @@ export async function activateBackendRuntime(
 
   // Recovery establishes terminal/dispatch identities before fencing observations.
   observedStatusCapture.attach(runtime)
-  bindSharedRuntimeAgentHooks(runtime, agentHookServer, observedPaneIdentities)
+  registerCleanup(bindSharedRuntimeAgentHooks(runtime, agentHookServer, observedPaneIdentities))
   await publishOrcadRuntimeGraph(runtime)
 
   const connector = await installOrcadConnectorHost(runtime, profileStore, registerCleanup)

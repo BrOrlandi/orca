@@ -45,6 +45,7 @@ import {
 import {
   activateFrameDrawnCreatedTerminal,
   captureFrameDrawnTerminalSelection,
+  releaseFrameDrawnTerminalSelection,
   settleWebRuntimeTerminalPlacement
 } from '../placement/web-runtime-terminal-placement-settlement'
 import { buildPlainCreateTerminalParams } from './web-runtime-plain-terminal-create-params'
@@ -76,7 +77,7 @@ export async function createWebRuntimeSessionTerminalResult(
     workspaceSelectionRollback = selectWebRuntimeSessionWorktree(args.worktreeId, environmentId)
   }
   const selection =
-    (args.targetGroupId || args.afterTabId) && args.activate !== false
+    args.activate !== false
       ? captureFrameDrawnTerminalSelection(environmentId, args.worktreeId)
       : undefined
   let hostCreated = false
@@ -252,7 +253,14 @@ export async function createWebRuntimeSessionTerminalResult(
       ...(placementTabId ? { afterCurrentInFlight: true } : {})
     })
     if (!placementTabId && createdTabId && args.activate !== false) {
-      await activateFrameDrawnCreatedTerminal(environmentId, args.worktreeId, createdTabId)
+      await activateFrameDrawnCreatedTerminal(
+        environmentId,
+        args.worktreeId,
+        createdTabId,
+        selection
+      )
+    } else if (!placementTabId) {
+      releaseFrameDrawnTerminalSelection(selection)
     }
     if (placementTabId) {
       await settleWebRuntimeTerminalPlacement(
@@ -272,6 +280,7 @@ export async function createWebRuntimeSessionTerminalResult(
       ...(createdTabId ? { hostTabId: createdTabId } : {})
     }
   } catch (error) {
+    releaseFrameDrawnTerminalSelection(selection)
     const message = error instanceof Error ? error.message : String(error)
     console.warn(
       hostCreated

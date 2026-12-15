@@ -1,6 +1,7 @@
 import { join } from 'node:path'
 import type { StatsCollector } from '../stats/collector'
 import type { AgentHookServer } from '../agent-hooks/server/agent-hook-server'
+import { toAgentStatusIpcPayload } from '../agent-hooks/server/server-status-identity'
 import { agentHookRuntimeDeps } from '../agent-hooks/runtime/agent-hook-runtime-deps'
 import { getLocalPtyProvider } from '../ipc/pty/provider/registry'
 import { dropUnhostedClientBrowserTabs } from '../runtime/browser/client-pages/client-hosted-browser-tab-records'
@@ -117,9 +118,24 @@ export function bindSharedRuntimeAgentHooks(
   runtime: OrcaRuntimeService,
   agentHookServer: AgentHookServer,
   observedPaneIdentities: AgentStatusObservedPaneIdentities
-): void {
+): () => void {
   agentHookServer.setCliWriterExecutionMatcher(observedPaneIdentities, runtime)
   agentHookServer.setClaudePermissionHolds(runtime.terminalWorkerApprovals)
+  // Both desktop main and headless orcad record live resume state for their own panes so crashes preserve agent resume.
+  const unsubscribeEnriched = agentHookServer.subscribeEnrichedStatus((enriched) =>
+    runtime.recordHookStatusResume(toAgentStatusIpcPayload(enriched))
+  )
+  const unsubscribeClear = agentHookServer.subscribePaneStatusClear((clear) =>
+    runtime.forgetHookStatusResume(clear)
+  )
+  const unsubscribeDrop = agentHookServer.subscribeStatusDrop((paneKey) =>
+    runtime.forgetHookStatusResume({ paneKey })
+  )
+  return () => {
+    unsubscribeEnriched()
+    unsubscribeClear()
+    unsubscribeDrop()
+  }
 }
 
 /** Rehydrates browser state and attaches optional desktop browser and appearance ports. */
